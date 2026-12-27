@@ -2062,10 +2062,16 @@
         moreBtn.hidden = true;
         return;
       }
+
       const liked = gbLikedSet();
+      const mine = gbMine();                // 이 기기에서 작성한 글 ID 목록
+      const isAdmin = !!SS.get(GB_ADMIN_SS); // 관리자 키 로그인 여부
+
       list.innerHTML = sorted.slice(0, gbShown).map((it) => {
         const isLiked = liked.has(it.id);
         const likeCount = Math.max(0, Number(it.likes) || 0);
+        const canManage = isAdmin || Object.prototype.hasOwnProperty.call(mine, it.id);
+
         return `
         <li class="p-4 rounded-[16px] bg-white/80 hairline-all">
           <p class="m-0 font-sans text-[14.5px] font-medium leading-[1.7] text-espresso whitespace-pre-wrap">${escapeHtml(it.message)}</p>
@@ -2078,13 +2084,16 @@
                 </svg>
                 <span>${likeCount}</span>
               </button>
+              ${canManage ? `
               <button type="button" data-gb-edit="${escapeHtml(it.id)}" class="min-h-[36px] px-2 text-[12px] font-bold text-mocha rounded-lg active:bg-sand">수정</button>
               <button type="button" data-gb-del="${escapeHtml(it.id)}" class="min-h-[36px] px-2 text-[12px] font-bold text-mocha rounded-lg active:bg-sand">삭제</button>
+              ` : ""}
             </span>
           </div>
         </li>
       `;
       }).join("");
+
       moreBtn.hidden = sorted.length <= gbShown;
       if (!moreBtn.hidden) {
         moreBtn.textContent = `더 보기 (${sorted.length - gbShown}개 더 있음)`;
