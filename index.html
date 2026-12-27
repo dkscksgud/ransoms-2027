@@ -1959,6 +1959,7 @@
     let gbSort = "latest";
     let gbBusy = false;
     let gbEdit = null;
+    let gbReplyOpenId = null;
 
     const gbApi = () => (RETREAT_DATA.guestbookApiUrl || "").trim();
     const gbMine = () => LS.get(GB_MINE_KEY, {});
@@ -2010,7 +2011,9 @@
           message: x.message,
           likes: Number(x.likes) || 0,
           createdAt: x.createdAt,
-          updatedAt: x.updatedAt
+          updatedAt: x.updatedAt,
+          parentId: String(x.parentId || "").trim(),
+          isPinned: !!x.isPinned
         }));
         gbRender();
         return;
@@ -2033,20 +2036,44 @@
     }
 
     function gbSortedItems() {
-      const arr = gbItems.slice();
-      if (gbSort === "popular") {
-        arr.sort((a, b) => ((Number(b.likes) || 0) - (Number(a.likes) || 0)) || String(b.createdAt).localeCompare(String(a.createdAt)));
-      } else {
-        arr.sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
-      }
-      return arr;
+      const roots = gbItems.filter((x) => !String(x.parentId || "").trim()).slice();
+      roots.sort((a, b) => {
+        const pinDiff = (b.isPinned ? 1 : 0) - (a.isPinned ? 1 : 0);
+        if (pinDiff !== 0) return pinDiff;
+        if (gbSort === "popular") {
+          return ((Number(b.likes) || 0) - (Number(a.likes) || 0)) || String(b.createdAt).localeCompare(String(a.createdAt));
+        }
+        return String(b.createdAt).localeCompare(String(a.createdAt));
+      });
+      return roots;
+    }
+
+    function gbRenderItemActions(it, liked, mine, isAdmin, showReplyBtn) {
+      const isLiked = liked.has(it.id);
+      const likeCount = Math.max(0, Number(it.likes) || 0);
+      const canManage = isAdmin || Object.prototype.hasOwnProperty.call(mine, it.id);
+      const isReplyOpen = gbReplyOpenId === it.id;
+      return `
+        <span class="flex items-center gap-0.5 shrink-0">
+          <button type="button" data-gb-like="${escapeHtml(it.id)}" aria-pressed="${isLiked}" aria-label="좋아요 ${likeCount}개" class="inline-flex items-center gap-1 min-h-[36px] px-2.5 rounded-full font-sans text-[12px] font-bold tnum transition-colors ${isLiked ? "bg-blush text-[#A84422]" : "text-mocha active:bg-sand"}">
+            <svg class="w-[15px] h-[15px]" fill="${isLiked ? "currentColor" : "none"}" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M12 20.5s-7.5-4.6-7.5-10.2A4.3 4.3 0 0112 7.6a4.3 4.3 0 017.5 2.7c0 5.6-7.5 10.2-7.5 10.2z" />
+            </svg>
+            <span>${likeCount}</span>
+          </button>
+          ${showReplyBtn ? `<button type="button" data-gb-reply="${escapeHtml(it.id)}" aria-expanded="${isReplyOpen}" class="min-h-[36px] px-2 text-[12px] font-bold rounded-lg active:bg-sand ${isReplyOpen ? "text-terracotta" : "text-mocha"}">답글</button>` : ""}
+          ${canManage ? `
+          <button type="button" data-gb-edit="${escapeHtml(it.id)}" class="min-h-[36px] px-2 text-[12px] font-bold text-mocha rounded-lg active:bg-sand">수정</button>
+          <button type="button" data-gb-del="${escapeHtml(it.id)}" class="min-h-[36px] px-2 text-[12px] font-bold text-mocha rounded-lg active:bg-sand">삭제</button>
+          ` : ""}
+        </span>
+      `;
     }
 
     function gbRender() {
       const list = document.getElementById("gb-list");
       const moreBtn = document.getElementById("gb-more");
       const countEl = document.getElementById("gb-count-label");
-      if (countEl) countEl.textContent = gbItems.length ? `총 ${gbItems.length}개의 한 줄` : "";
 
       document.querySelectorAll(".gb-sort-btn").forEach((b) => {
         const active = b.getAttribute("data-gb-sort") === gbSort;
@@ -2056,8 +2083,26 @@
           : "gb-sort-btn min-h-[34px] px-3 rounded-lg font-sans text-[12px] font-semibold text-mocha transition-all";
       });
 
-      const sorted = gbSortedItems();
-      if (!sorted.length) {
+      const repliesByParent = Object.create(null);
+      let replyTotal = 0;
+      for (const item of gbItems) {
+        const pid = String(item.parentId || "").trim();
+        if (!pid) continue;
+        replyTotal++;
+        if (!repliesByParent[pid]) repliesByParent[pid] = [];
+        repliesByParent[pid].push(item);
+      }
+      for (const pid of Object.keys(repliesByParent)) {
+        repliesByParent[pid].sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)));
+      }
+
+      const sortedRoots = gbSortedItems();
+      if (countEl) {
+        if (!sortedRoots.length) countEl.textContent = "";
+        else countEl.textContent = replyTotal ? `총 ${sortedRoots.length}개의 한 줄 · 답글 ${replyTotal}개` : `총 ${sortedRoots.length}개의 한 줄`;
+      }
+
+      if (!sortedRoots.length) {
         list.innerHTML = `<li class="py-6 text-center text-[13.5px] text-taupe">아직 남겨진 한 줄이 없어요.<br />첫 번째 기대를 적어 주세요 🙂</li>`;
         moreBtn.hidden = true;
         return;
@@ -2067,36 +2112,56 @@
       const mine = gbMine();                // 이 기기에서 작성한 글 ID 목록
       const isAdmin = !!SS.get(GB_ADMIN_SS); // 관리자 키 로그인 여부
 
-      list.innerHTML = sorted.slice(0, gbShown).map((it) => {
-        const isLiked = liked.has(it.id);
-        const likeCount = Math.max(0, Number(it.likes) || 0);
-        const canManage = isAdmin || Object.prototype.hasOwnProperty.call(mine, it.id);
+      list.innerHTML = sortedRoots.slice(0, gbShown).map((it) => {
+        const replies = repliesByParent[it.id] || [];
+        const isPinned = !!it.isPinned;
+        const isReplyOpen = gbReplyOpenId === it.id;
+
+        const repliesHtml = replies.length ? `
+          <ul class="mt-3 pl-4 border-l-2 border-sandTrack space-y-2 list-none m-0 p-0">
+            ${replies.map((r) => `
+              <li class="p-3 rounded-[12px] bg-linen/90 hairline-all">
+                <p class="m-0 font-sans text-[13.5px] font-medium leading-[1.6] text-espresso whitespace-pre-wrap">${escapeHtml(r.message)}</p>
+                <div class="mt-2 flex items-center justify-between gap-2 text-[11.5px] text-mocha">
+                  <span class="min-w-0 truncate"><b class="text-espresso text-[12.5px]">${escapeHtml(r.name)}</b> · ${fmtDate(r.createdAt)}${r.updatedAt && r.updatedAt !== r.createdAt ? " · 수정됨" : ""}</span>
+                  ${gbRenderItemActions(r, liked, mine, isAdmin, false)}
+                </div>
+              </li>
+            `).join("")}
+          </ul>
+        ` : "";
+
+        const replyFormHtml = isReplyOpen ? `
+          <form class="gb-reply-form mt-3 pl-4 border-l-2 border-terracotta/40 grid gap-2" data-parent-id="${escapeHtml(it.id)}" novalidate>
+            <div class="grid grid-cols-[1fr_104px] gap-2">
+              <input name="name" maxlength="12" placeholder="이름" autocomplete="off" aria-label="답글 작성자 이름" class="w-full rounded-xl hairline-all bg-linen px-3 py-2 text-[13.5px] font-sans text-espresso placeholder:text-taupe focus:outline-none focus:border-terracotta focus:bg-white" />
+              <input name="pin" maxlength="4" inputmode="numeric" pattern="[0-9]*" placeholder="비번 4자리" autocomplete="off" aria-label="답글 비밀번호 4자리" class="tnum w-full rounded-xl hairline-all bg-linen px-3 py-2 text-[13.5px] font-sans text-espresso placeholder:text-taupe focus:outline-none focus:border-terracotta focus:bg-white" />
+            </div>
+            <textarea name="message" maxlength="80" rows="2" placeholder="따뜻한 답글을 남겨 주세요" aria-label="답글 내용" class="w-full rounded-xl hairline-all bg-linen px-3 py-2 text-[13.5px] leading-[1.5] font-sans text-espresso placeholder:text-taupe resize-none focus:outline-none focus:border-terracotta focus:bg-white"></textarea>
+            <div class="flex items-center justify-end gap-1.5">
+              <button type="button" data-gb-reply-cancel class="h-[36px] px-3 rounded-xl hairline-all bg-white text-[12.5px] font-bold text-mocha active:bg-sand">취소</button>
+              <button type="submit" class="h-[36px] px-3.5 rounded-xl bg-terracotta text-white text-[12.5px] font-bold active:bg-terracottaActive">답글 남기기</button>
+            </div>
+          </form>
+        ` : "";
 
         return `
-        <li class="p-4 rounded-[16px] bg-white/80 hairline-all">
+        <li class="p-4 rounded-[16px] ${isPinned ? "bg-[#FFF8F4] ring-1 ring-terracotta/25" : "bg-white/80"} hairline-all">
+          ${isPinned ? `<div class="mb-2"><span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-blush text-[#A84422] font-sans text-[11px] font-bold">고정</span></div>` : ""}
           <p class="m-0 font-sans text-[14.5px] font-medium leading-[1.7] text-espresso whitespace-pre-wrap">${escapeHtml(it.message)}</p>
           <div class="mt-2.5 flex items-center justify-between gap-2 text-[12px] text-mocha">
             <span class="min-w-0 truncate"><b class="text-espresso text-[13px]">${escapeHtml(it.name)}</b> · ${fmtDate(it.createdAt)}${it.updatedAt && it.updatedAt !== it.createdAt ? " · 수정됨" : ""}</span>
-            <span class="flex items-center gap-0.5 shrink-0">
-              <button type="button" data-gb-like="${escapeHtml(it.id)}" aria-pressed="${isLiked}" aria-label="좋아요 ${likeCount}개" class="inline-flex items-center gap-1 min-h-[36px] px-2.5 rounded-full font-sans text-[12px] font-bold tnum transition-colors ${isLiked ? "bg-blush text-[#A84422]" : "text-mocha active:bg-sand"}">
-                <svg class="w-[15px] h-[15px]" fill="${isLiked ? "currentColor" : "none"}" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
-                  <path stroke-linecap="round" stroke-linejoin="round" d="M12 20.5s-7.5-4.6-7.5-10.2A4.3 4.3 0 0112 7.6a4.3 4.3 0 017.5 2.7c0 5.6-7.5 10.2-7.5 10.2z" />
-                </svg>
-                <span>${likeCount}</span>
-              </button>
-              ${canManage ? `
-              <button type="button" data-gb-edit="${escapeHtml(it.id)}" class="min-h-[36px] px-2 text-[12px] font-bold text-mocha rounded-lg active:bg-sand">수정</button>
-              <button type="button" data-gb-del="${escapeHtml(it.id)}" class="min-h-[36px] px-2 text-[12px] font-bold text-mocha rounded-lg active:bg-sand">삭제</button>
-              ` : ""}
-            </span>
+            ${gbRenderItemActions(it, liked, mine, isAdmin, true)}
           </div>
+          ${repliesHtml}
+          ${replyFormHtml}
         </li>
       `;
       }).join("");
 
-      moreBtn.hidden = sorted.length <= gbShown;
+      moreBtn.hidden = sortedRoots.length <= gbShown;
       if (!moreBtn.hidden) {
-        moreBtn.textContent = `더 보기 (${sorted.length - gbShown}개 더 있음)`;
+        moreBtn.textContent = `더 보기 (${sortedRoots.length - gbShown}개 더 있음)`;
       }
     }
 
@@ -2145,16 +2210,18 @@
       }
     }
 
-    async function gbCreate(name, message, pin) {
+    async function gbCreate(name, message, pin, parentId = "") {
       if (!gbApi()) {
         const arr = LS.get(GB_LOCAL_KEY, []);
         const now = new Date().toISOString();
         const id = "L" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
-        arr.push({ id, name, message, pin: simpleHash(pin), likes: 0, createdAt: now, updatedAt: now });
+        arr.push({ id, name, message, pin: simpleHash(pin), likes: 0, createdAt: now, updatedAt: now, parentId: parentId || "", isPinned: false });
         if (!LS.set(GB_LOCAL_KEY, arr)) throw new Error("이 브라우저에서는 저장할 수 없어요.");
         return { id };
       }
-      const data = await gbRemote({ action: "create", name, message, pin });
+      const payload = { action: "create", name, message, pin };
+      if (parentId) payload.parentId = parentId;
+      const data = await gbRemote(payload);
       return data.item;
     }
 
@@ -2289,13 +2356,73 @@
         });
       });
 
-      document.getElementById("gb-list").addEventListener("click", (e) => {
+      const gbListEl = document.getElementById("gb-list");
+      gbListEl.addEventListener("click", (e) => {
         const lk = e.target.closest("[data-gb-like]");
+        const rp = e.target.closest("[data-gb-reply]");
+        const rpc = e.target.closest("[data-gb-reply-cancel]");
         const ed = e.target.closest("[data-gb-edit]");
         const dl = e.target.closest("[data-gb-del]");
         if (lk) gbToggleLike(lk.getAttribute("data-gb-like"));
+        if (rp) {
+          const rid = rp.getAttribute("data-gb-reply");
+          gbReplyOpenId = gbReplyOpenId === rid ? null : rid;
+          gbRender();
+        }
+        if (rpc) {
+          gbReplyOpenId = null;
+          gbRender();
+        }
         if (ed) openGbSheet(ed.getAttribute("data-gb-edit"), "edit");
         if (dl) openGbSheet(dl.getAttribute("data-gb-del"), "delete");
+      });
+
+      gbListEl.addEventListener("input", (e) => {
+        if (e.target && e.target.name === "pin" && e.target.closest(".gb-reply-form")) {
+          e.target.value = e.target.value.replace(/\D/g, "").slice(0, 4);
+        }
+      });
+
+      gbListEl.addEventListener("submit", async (e) => {
+        const rForm = e.target.closest(".gb-reply-form");
+        if (!rForm) return;
+        e.preventDefault();
+        if (gbBusy) return;
+        const parentId = rForm.getAttribute("data-parent-id") || "";
+        const nameInput = rForm.querySelector('input[name="name"]');
+        const pinInput = rForm.querySelector('input[name="pin"]');
+        const msgInput = rForm.querySelector('textarea[name="message"]');
+        const submitBtn = rForm.querySelector('button[type="submit"]');
+
+        const name = (nameInput.value || "").trim();
+        const message = (msgInput.value || "").trim();
+        const pin = (pinInput.value || "").trim();
+        if (!name) { showToast("이름을 적어 주세요."); nameInput.focus(); return; }
+        if (!message) { showToast("답글 내용을 적어 주세요."); msgInput.focus(); return; }
+        if (!/^\d{4}$/.test(pin)) { showToast("비밀번호 숫자 4자리를 입력해 주세요."); pinInput.focus(); return; }
+
+        gbBusy = true;
+        submitBtn.disabled = true;
+        submitBtn.textContent = "남기는 중…";
+        try {
+          const item = await gbCreate(name, message, pin, parentId);
+          if (item && item.id) {
+            const m = gbMine();
+            m[item.id] = pin;
+            LS.set(GB_MINE_KEY, m);
+          }
+          gbReplyOpenId = null;
+          showToast("답글이 남겨졌어요 🙏");
+          await gbLoad();
+        } catch (err) {
+          showToast(err && err.name === "AbortError" ? "응답이 늦어요. 잠시 후 다시 시도해 주세요." : (err.message || "답글을 저장하지 못했어요."));
+        } finally {
+          gbBusy = false;
+          if (submitBtn) {
+            submitBtn.disabled = false;
+            submitBtn.textContent = "답글 남기기";
+          }
+        }
       });
 
       document.getElementById("gb-more").addEventListener("click", () => {
